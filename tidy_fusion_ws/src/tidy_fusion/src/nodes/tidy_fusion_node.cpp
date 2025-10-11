@@ -33,6 +33,7 @@
 #include <tf2_ros/transform_broadcaster.h>
 #include <opencv2/features2d.hpp>
 
+#include <algorithm>
 #include <optional>
 #include <memory>
 #include <vector>
@@ -245,6 +246,7 @@ TidyFusionNode::TidyFusionNode(const ros::NodeHandle& nh) : nh_(nh) {
     camera_intrinsics_(1, 2) = intrinsics[3];
     camera_intrinsics_(2, 2) = 1.0;
   }
+  loop_manager_.SetCameraIntrinsics(camera_intrinsics_);
 
   cloud_sub_ = nh_.subscribe(lidar_topic_, 10, &TidyFusionNode::PointCloudCallback, this);
   image_sub_ = nh_.subscribe(image_topic_, 10, &TidyFusionNode::ImageCallback, this);
@@ -415,13 +417,43 @@ void TidyFusionNode::PointCloudCallback(const sensor_msgs::PointCloud2ConstPtr& 
   }
 
   if (last_frame_) {
+    for (int64_t landmark_id : last_frame_->landmark_ids) {
+      if (landmark_id < 0) {
+        continue;
+      }
+      auto landmark_it = landmarks_.find(static_cast<size_t>(landmark_id));
+      if (landmark_it == landmarks_.end()) {
+        continue;
+      }
+      if (backend_.InitialValues().exists(landmark_it->second.key)) {
+        gtsam::Point3 optimized = backend_.InitialValues().at<gtsam::Point3>(landmark_it->second.key);
+        landmark_it->second.position =
+            Eigen::Vector3d(optimized.x(), optimized.y(), optimized.z());
+      }
+    }
+
     loop::MultiModalDescriptor descriptor;
     descriptor.visual_descriptor = last_frame_->descriptors.clone();
     descriptor.keypoints = last_frame_->keypoints;
+    descriptor.landmark_ids = last_frame_->landmark_ids;
+    descriptor.landmark_positions.assign(descriptor.keypoints.size(), Eigen::Vector3d::Zero());
+    for (size_t idx = 0; idx < last_frame_->landmark_ids.size(); ++idx) {
+      int64_t landmark_id = last_frame_->landmark_ids[idx];
+      if (landmark_id < 0) {
+        continue;
+      }
+      auto landmark_it = landmarks_.find(static_cast<size_t>(landmark_id));
+      if (landmark_it == landmarks_.end()) {
+        descriptor.landmark_ids[idx] = -1;
+        continue;
+      }
+      descriptor.landmark_positions[idx] = landmark_it->second.position;
+    }
     descriptor.scan_context = result.scan_context;
     descriptor.timestamp = msg->header.stamp.toSec();
     descriptor.position = Eigen::Vector3d(current_pose_.translation().x(), current_pose_.translation().y(),
                                           current_pose_.translation().z());
+    descriptor.pose = current_pose_;
     loop_manager_.AddDescriptor(current_index, descriptor);
 
     if (loop_enable_) {
@@ -429,12 +461,14 @@ void TidyFusionNode::PointCloudCallback(const sensor_msgs::PointCloud2ConstPtr& 
       if (!candidates.empty()) {
         const auto& candidate = candidates.front();
         auto it = pose_key_by_id_.find(candidate.id);
-        if (it != pose_key_by_id_.end()) {
-          gtsam::Pose3 other_pose = pose_history_[candidate.id];
-          gtsam::Pose3 between = other_pose.between(current_pose_);
-          auto noise = gtsam::noiseModel::Isotropic::Sigma(6, 0.5);
+        if (it != pose_key_by_id_.end() && candidate.has_relative_pose) {
+          double rot_sigma = std::max(0.01, candidate.reprojection_error * 0.001 + (1.0 - candidate.inlier_ratio) * 0.1);
+          double trans_sigma = std::max(0.05, candidate.reprojection_error * 0.01 + (1.0 - candidate.inlier_ratio) * 0.5);
+          gtsam::Vector6 sigmas;
+          sigmas << rot_sigma, rot_sigma, rot_sigma, trans_sigma, trans_sigma, trans_sigma;
+          auto noise = gtsam::noiseModel::Diagonal::Sigmas(sigmas);
           backend_.AddFactor(boost::make_shared<gtsam::BetweenFactor<gtsam::Pose3>>(it->second, pose_symbol.key(),
-                                                                                   between, noise));
+                                                                                   candidate.relative_pose, noise));
         }
       }
     }

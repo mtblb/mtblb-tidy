@@ -33,7 +33,7 @@ tidy_fusion_ws/
 - `tidy_vision`
   - `VisionFrontend`：ORB 特征提取、描述子计算以及时间偏移补偿。
 - `tidy_loop`
-  - `LoopManager`：多模态回环候选检索、权重融合与阈值判定。
+  - `LoopManager`：多模态回环候选检索、权重融合与阈值判定，并基于带鲁棒性的 EPnP-RANSAC 求取候选帧间的相对位姿约束。
 - `tidy_backend`
   - `TightCouplingBackend`：交替优化位姿与时间偏移，结合可观测性门控与正则化。
 - `nodes/tidy_fusion_node.cpp`
@@ -52,4 +52,4 @@ tidy_fusion_ws/
    ```
 3. `configs/tidy_fusion_default.yaml` 提供所有参数，包括时间偏移初值、IMU 噪声与偏置随机游走、前端配置、可观测性门控、回环阈值与 ROS 话题名称，可根据实际传感器进行调整。
 
-该实现侧重于展示五大创新点的工程化落地，包含可运行的前端/后端管线与多模态回环逻辑，可作为集成真实数据与进一步优化的基础。
+该实现侧重于展示五大创新点的工程化落地，包含可运行的前端/后端管线与多模态回环逻辑，现已在闭环阶段融合 EPnP-RANSAC 估计的相对位姿，可作为集成真实数据与进一步优化的基础。
