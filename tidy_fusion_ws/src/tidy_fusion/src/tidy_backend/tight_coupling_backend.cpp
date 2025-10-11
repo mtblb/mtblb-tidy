@@ -64,16 +64,50 @@ void TightCouplingBackend::OptimizeTauFixedPoses() {
     return;
   }
 
-  gtsam::NonlinearFactorGraph tau_graph = graph_;
-  for (gtsam::Key pose_key : pose_keys_) {
-    const gtsam::Pose3& pose_value = initial_values_.at<gtsam::Pose3>(pose_key);
-    auto prior = boost::make_shared<gtsam::PriorFactor<gtsam::Pose3>>(pose_key, pose_value,
-                                                                      gtsam::noiseModel::Constrained::All(gtsam::Pose3::dimension));
-    tau_graph.add(prior);
+  gtsam::NonlinearFactorGraph tau_graph;
+  std::set<gtsam::Key> constrained_keys;
+
+  for (const auto& factor : graph_) {
+    bool uses_tau = false;
+    for (gtsam::Key key : factor->keys()) {
+      if (tau_keys_.count(key) > 0) {
+        uses_tau = true;
+        break;
+      }
+    }
+    if (!uses_tau) {
+      continue;
+    }
+
+    tau_graph.add(factor);
+    for (gtsam::Key key : factor->keys()) {
+      if (tau_keys_.count(key) > 0 || constrained_keys.count(key) > 0) {
+        continue;
+      }
+
+      if (pose_keys_.count(key) > 0) {
+        const gtsam::Pose3& pose_value = initial_values_.at<gtsam::Pose3>(key);
+        auto prior = boost::make_shared<gtsam::PriorFactor<gtsam::Pose3>>(key, pose_value,
+                                                                          gtsam::noiseModel::Constrained::All(gtsam::Pose3::dimension));
+        tau_graph.add(prior);
+        constrained_keys.insert(key);
+      } else if (landmark_keys_.count(key) > 0) {
+        const gtsam::Point3& landmark = initial_values_.at<gtsam::Point3>(key);
+        auto prior = boost::make_shared<gtsam::PriorFactor<gtsam::Point3>>(key, landmark,
+                                                                           gtsam::noiseModel::Constrained::All(gtsam::Point3::dimension));
+        tau_graph.add(prior);
+        constrained_keys.insert(key);
+      }
+    }
   }
 
+  if (tau_graph.empty()) {
+    return;
+  }
+
+  gtsam::Values tau_values = initial_values_;
   gtsam::LevenbergMarquardtParams params;
-  gtsam::LevenbergMarquardtOptimizer optimizer(tau_graph, initial_values_, params);
+  gtsam::LevenbergMarquardtOptimizer optimizer(tau_graph, tau_values, params);
   gtsam::Values optimized = optimizer.optimize();
 
   double weight = 1.0;

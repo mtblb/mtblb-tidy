@@ -8,6 +8,7 @@ find_package(catkin REQUIRED COMPONENTS
   sensor_msgs
   nav_msgs
   std_msgs
+  geometry_msgs
   tf2_ros
   pcl_ros
   cv_bridge
@@ -23,7 +24,7 @@ find_package(yaml-cpp REQUIRED)
 catkin_package(
   INCLUDE_DIRS include
   LIBRARIES tidy_fusion_core
-  CATKIN_DEPENDS roscpp sensor_msgs nav_msgs std_msgs tf2_ros pcl_ros cv_bridge image_transport
+  CATKIN_DEPENDS roscpp sensor_msgs nav_msgs std_msgs geometry_msgs tf2_ros pcl_ros cv_bridge image_transport
   DEPENDS Eigen3 PCL OpenCV GTSAM yaml-cpp
 )
 

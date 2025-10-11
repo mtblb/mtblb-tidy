@@ -1,13 +1,14 @@
 #include "tidy_fusion/tidy_lidar/lidar_frontend.h"
 
-#include <pcl/common/transforms.h>
 #include <pcl/conversions.h>
 #include <pcl/filters/filter.h>
 #include <pcl/filters/passthrough.h>
 #include <pcl/segmentation/sac_segmentation.h>
 #include <pcl_conversions/pcl_conversions.h>
+#include <sensor_msgs/point_cloud2_iterator.h>
 
 #include <cmath>
+#include <limits>
 
 namespace tidy_fusion::lidar {
 
@@ -25,7 +26,7 @@ LidarDeskewResult LidarFrontend::Process(const sensor_msgs::PointCloud2& msg,
 
   auto filtered = FilterRange(cloud);
   if (config_.enable_deskew) {
-    DeskewPointCloud(linear_velocity, angular_velocity, tau_lidar, filtered.get());
+    DeskewPointCloud(msg, linear_velocity, angular_velocity, tau_lidar, filtered.get());
   }
 
   LidarDeskewResult result;
@@ -74,7 +75,8 @@ pcl::PointCloud<pcl::PointXYZI>::Ptr LidarFrontend::FilterRange(
   return range_filtered;
 }
 
-void LidarFrontend::DeskewPointCloud(const Eigen::Vector3d& linear_velocity,
+void LidarFrontend::DeskewPointCloud(const sensor_msgs::PointCloud2& msg,
+                                     const Eigen::Vector3d& linear_velocity,
                                      const Eigen::Vector3d& angular_velocity,
                                      double tau_lidar,
                                      pcl::PointCloud<pcl::PointXYZI>* cloud) const {
@@ -82,17 +84,56 @@ void LidarFrontend::DeskewPointCloud(const Eigen::Vector3d& linear_velocity,
     return;
   }
 
-  const double dt = tau_lidar;
-  Eigen::Matrix3d rotation_delta = Eigen::Matrix3d::Identity();
-  double angular_norm = angular_velocity.norm() * std::abs(dt);
-  if (angular_norm > 1e-6) {
-    Eigen::Vector3d axis = angular_velocity.normalized();
-    rotation_delta = Eigen::AngleAxisd(angular_norm, axis).toRotationMatrix();
+  std::string time_field;
+  for (const auto& field : msg.fields) {
+    if (field.name == "time" || field.name == "t" || field.name == "timestamp") {
+      time_field = field.name;
+      break;
+    }
   }
 
-  Eigen::Vector3d translation_delta = linear_velocity * dt;
+  std::vector<double> relative_times(cloud->size(), 0.0);
+  if (!time_field.empty()) {
+    try {
+      sensor_msgs::PointCloud2ConstIterator<float> it(msg, time_field);
+      double min_time = std::numeric_limits<double>::infinity();
+      double max_time = -std::numeric_limits<double>::infinity();
+      for (size_t idx = 0; idx < cloud->size() && it != it.end(); ++idx, ++it) {
+        relative_times[idx] = static_cast<double>(*it);
+        min_time = std::min(min_time, relative_times[idx]);
+        max_time = std::max(max_time, relative_times[idx]);
+      }
+      const double range = (max_time > min_time) ? (max_time - min_time) : 1.0;
+      for (double& value : relative_times) {
+        value = (value - min_time) / range;
+      }
+    } catch (const std::exception&) {
+      // Fall back to uniform distribution if iterator construction fails.
+    }
+  }
 
-  for (auto& point : cloud->points) {
+  if (time_field.empty()) {
+    const size_t denom = cloud->size() > 1 ? cloud->size() - 1 : 1;
+    for (size_t idx = 0; idx < cloud->size(); ++idx) {
+      relative_times[idx] = static_cast<double>(idx) / static_cast<double>(denom);
+    }
+  }
+
+  for (size_t idx = 0; idx < cloud->size(); ++idx) {
+    auto& point = cloud->points[idx];
+    const double ratio = relative_times[idx];
+    const double point_dt = tau_lidar + (ratio - 0.5) * config_.scan_period;
+
+    Eigen::Matrix3d rotation_delta = Eigen::Matrix3d::Identity();
+    Eigen::Vector3d omega_dt = angular_velocity * point_dt;
+    double angular_norm = omega_dt.norm();
+    if (angular_norm > 1e-6) {
+      Eigen::Vector3d axis = omega_dt.normalized();
+      rotation_delta = Eigen::AngleAxisd(angular_norm, axis).toRotationMatrix();
+    }
+
+    Eigen::Vector3d translation_delta = linear_velocity * point_dt;
+
     Eigen::Vector3d p(point.x, point.y, point.z);
     Eigen::Vector3d compensated = rotation_delta * p + translation_delta;
     point.x = static_cast<float>(compensated.x());

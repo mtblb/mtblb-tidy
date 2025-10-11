@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Eigen/Dense>
+#include <cstdint>
+#include <gtsam/inference/Key.h>
 #include <opencv2/core.hpp>
 #include <opencv2/features2d.hpp>
 #include <ros/time.h>
@@ -15,6 +17,8 @@ struct VisionFrame {
   cv::Mat image_gray;
   std::vector<cv::KeyPoint> keypoints;
   cv::Mat descriptors;
+  std::vector<int64_t> landmark_ids;
+  gtsam::Key pose_key = 0;
 };
 
 class VisionFrontend {

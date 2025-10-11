@@ -28,6 +28,7 @@ lidar:
   enable_plane_segmentation: true
   plane_distance_threshold: 0.1
   plane_max_iterations: 120
+  scan_period: 0.1
 
 vision:
   num_features: 750
@@ -44,9 +45,14 @@ loop_closure:
   enable: true
   threshold: 0.35
   min_time_difference: 5.0
+  verification_inlier_ratio: 0.4
+  verification_min_inliers: 20
+  max_position_distance: 40.0
 
 topics:
   lidar: /points_raw
   image: /camera/image_gray
   imu: /imu
   odometry: /tidy_fusion/odometry
+  deskewed_cloud: /tidy_fusion/deskewed_cloud
+  path: /tidy_fusion/path

@@ -2,13 +2,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <opencv2/calib3d.hpp>
 
 namespace tidy_fusion::loop {
 
 LoopManager::LoopManager(core::ConsistencyWeightConfig weight_config, LoopManagerConfig loop_config)
     : weight_helper_(core::ConsistencyWeight(std::move(weight_config))),
       config_(loop_config),
-      matcher_(cv::NORM_HAMMING, true) {}
+      matcher_(cv::NORM_HAMMING, false) {}
 
 void LoopManager::AddDescriptor(size_t id, const MultiModalDescriptor& descriptor) {
   database_.emplace_back(id, descriptor);
@@ -36,11 +37,16 @@ std::vector<LoopCandidate> LoopManager::DetectLoops(const MultiModalDescriptor& 
       continue;
     }
 
+    double inlier_ratio = 0.0;
+    if (!VerifyCandidate(query, descriptor, inlier_ratio)) {
+      continue;
+    }
+
     LoopCandidate candidate;
     candidate.id = id;
     candidate.visual_score = visual_score;
     candidate.geometric_score = geometric_score;
-    candidate.fused_score = fused_score;
+    candidate.fused_score = fused_score * inlier_ratio;
     candidates.push_back(candidate);
   }
 
@@ -94,6 +100,66 @@ double LoopManager::ComputeGeometricScore(const Eigen::MatrixXd& lhs, const Eige
     return 0.0;
   }
   return numerator / denom;
+}
+
+bool LoopManager::VerifyCandidate(const MultiModalDescriptor& query,
+                                  const MultiModalDescriptor& candidate,
+                                  double& inlier_ratio) const {
+  inlier_ratio = 0.0;
+  if (query.visual_descriptor.empty() || candidate.visual_descriptor.empty()) {
+    return false;
+  }
+  if (query.keypoints.empty() || candidate.keypoints.empty()) {
+    return false;
+  }
+  if ((query.position - candidate.position).norm() > config_.max_position_distance) {
+    return false;
+  }
+
+  std::vector<std::vector<cv::DMatch>> knn_matches;
+  matcher_.knnMatch(query.visual_descriptor, candidate.visual_descriptor, knn_matches, 2);
+  std::vector<cv::Point2f> pts_query;
+  std::vector<cv::Point2f> pts_candidate;
+  pts_query.reserve(knn_matches.size());
+  pts_candidate.reserve(knn_matches.size());
+
+  const double ratio_threshold = 0.75;
+  for (const auto& knn : knn_matches) {
+    if (knn.size() < 2) {
+      continue;
+    }
+    if (knn[0].distance >= ratio_threshold * knn[1].distance) {
+      continue;
+    }
+    const auto& kp_query = query.keypoints[knn[0].queryIdx];
+    const auto& kp_candidate = candidate.keypoints[knn[0].trainIdx];
+    pts_query.emplace_back(kp_query.pt);
+    pts_candidate.emplace_back(kp_candidate.pt);
+  }
+
+  if (pts_query.size() < static_cast<size_t>(config_.verification_min_inliers)) {
+    return false;
+  }
+
+  cv::Mat inlier_mask;
+  cv::findFundamentalMat(pts_query, pts_candidate, cv::RANSAC, 3.0, 0.99, inlier_mask);
+  if (inlier_mask.empty()) {
+    return false;
+  }
+
+  int inliers = 0;
+  for (int i = 0; i < inlier_mask.rows; ++i) {
+    if (inlier_mask.at<unsigned char>(i)) {
+      ++inliers;
+    }
+  }
+
+  if (inliers < config_.verification_min_inliers) {
+    return false;
+  }
+
+  inlier_ratio = static_cast<double>(inliers) / static_cast<double>(pts_query.size());
+  return inlier_ratio >= config_.verification_inlier_ratio;
 }
 
 }  // namespace tidy_fusion::loop

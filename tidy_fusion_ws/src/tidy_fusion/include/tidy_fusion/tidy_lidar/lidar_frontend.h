@@ -30,6 +30,7 @@ class LidarFrontend {
     int plane_max_iterations = 100;
     int scan_context_rows = 20;
     int scan_context_cols = 60;
+    double scan_period = 0.1;  // seconds
   };
 
   explicit LidarFrontend(const Config& config = Config());
@@ -42,7 +43,8 @@ class LidarFrontend {
  private:
   [[nodiscard]] pcl::PointCloud<pcl::PointXYZI>::Ptr FilterRange(
       const pcl::PointCloud<pcl::PointXYZI>::ConstPtr& cloud) const;
-  void DeskewPointCloud(const Eigen::Vector3d& linear_velocity,
+  void DeskewPointCloud(const sensor_msgs::PointCloud2& msg,
+                        const Eigen::Vector3d& linear_velocity,
                         const Eigen::Vector3d& angular_velocity,
                         double tau_lidar,
                         pcl::PointCloud<pcl::PointXYZI>* cloud) const;

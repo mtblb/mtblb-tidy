@@ -16,7 +16,26 @@ void ObservabilityAnalyzer::Update(const gtsam::NonlinearFactorGraph& graph, con
 
   try {
     gtsam::Marginals marginals(graph, values);
-    fisher_info_tau_ = marginals.marginalInformation(tau_keys_.front());
+    std::vector<Eigen::MatrixXd> info_blocks;
+    info_blocks.reserve(tau_keys_.size());
+    size_t total_dim = 0;
+
+    for (gtsam::Key key : tau_keys_) {
+      Eigen::MatrixXd block = marginals.marginalInformation(key);
+      if (block.size() == 0) {
+        continue;
+      }
+      total_dim += static_cast<size_t>(block.rows());
+      info_blocks.push_back(block);
+    }
+
+    fisher_info_tau_ = Eigen::MatrixXd::Zero(total_dim, total_dim);
+    size_t offset = 0;
+    for (const auto& block : info_blocks) {
+      const size_t dim = static_cast<size_t>(block.rows());
+      fisher_info_tau_.block(offset, offset, dim, dim) = block;
+      offset += dim;
+    }
   } catch (const std::exception&) {
     fisher_info_tau_.setZero();
   }

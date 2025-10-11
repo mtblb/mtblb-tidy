@@ -27,6 +27,7 @@ VisionFrame VisionFrontend::Process(const sensor_msgs::Image& msg, double tau_ca
   }
 
   orb_->detectAndCompute(frame.image_gray, cv::noArray(), frame.keypoints, frame.descriptors);
+  frame.landmark_ids.assign(frame.keypoints.size(), -1);
   return frame;
 }
 
