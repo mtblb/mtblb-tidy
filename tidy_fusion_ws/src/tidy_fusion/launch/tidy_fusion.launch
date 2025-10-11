@@ -1,0 +1,4 @@
+<launch>
+  <rosparam command="load" file="$(find tidy_fusion)/configs/tidy_fusion_default.yaml" />
+  <node pkg="tidy_fusion" type="tidy_fusion_node" name="tidy_fusion" output="screen"/>
+</launch>

@@ -1,0 +1,52 @@
+# TiDy-Fusion configuration blueprint
+
+temporal:
+  tau_init: [0.0, 0.0]
+  tv_lambda: 1.0
+
+backend:
+  max_iterations: 6
+  tau_update_interval: 2
+
+obs_gate:
+  enable: true
+  alpha: 0.7
+  low: 0.3
+  high: 0.7
+
+weights:
+  dual_domain:
+    enable: true
+    beta: 0.6
+    k: 8.0
+    s0: 0.5
+
+lidar:
+  min_range: 1.0
+  max_range: 80.0
+  enable_deskew: true
+  enable_plane_segmentation: true
+  plane_distance_threshold: 0.1
+  plane_max_iterations: 120
+
+vision:
+  num_features: 750
+  scale_factor: 1.2
+  levels: 8
+  default_depth: 5.0
+  max_landmarks_per_frame: 60
+  intrinsics: [520.0, 520.0, 320.0, 240.0]
+
+imu:
+  gravity: 9.81
+
+loop_closure:
+  enable: true
+  threshold: 0.35
+  min_time_difference: 5.0
+
+topics:
+  lidar: /points_raw
+  image: /camera/image_gray
+  imu: /imu
+  odometry: /tidy_fusion/odometry
