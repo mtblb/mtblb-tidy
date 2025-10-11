@@ -91,6 +91,18 @@ void TightCouplingBackend::OptimizeTauFixedPoses() {
                                                                           gtsam::noiseModel::Constrained::All(gtsam::Pose3::dimension));
         tau_graph.add(prior);
         constrained_keys.insert(key);
+      } else if (velocity_keys_.count(key) > 0) {
+        const gtsam::Vector3& velocity = initial_values_.at<gtsam::Vector3>(key);
+        auto prior = boost::make_shared<gtsam::PriorFactor<gtsam::Vector3>>(key, velocity,
+                                                                            gtsam::noiseModel::Constrained::All(3));
+        tau_graph.add(prior);
+        constrained_keys.insert(key);
+      } else if (bias_keys_.count(key) > 0) {
+        const gtsam::imuBias::ConstantBias& bias = initial_values_.at<gtsam::imuBias::ConstantBias>(key);
+        auto prior = boost::make_shared<gtsam::PriorFactor<gtsam::imuBias::ConstantBias>>(key, bias,
+                                                                                          gtsam::noiseModel::Constrained::All(gtsam::imuBias::ConstantBias::dimension));
+        tau_graph.add(prior);
+        constrained_keys.insert(key);
       } else if (landmark_keys_.count(key) > 0) {
         const gtsam::Point3& landmark = initial_values_.at<gtsam::Point3>(key);
         auto prior = boost::make_shared<gtsam::PriorFactor<gtsam::Point3>>(key, landmark,

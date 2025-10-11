@@ -40,6 +40,12 @@ vision:
 
 imu:
   gravity: 9.81
+  accel_noise: 0.08
+  gyro_noise: 0.01
+  accel_bias_rw: 0.0005
+  gyro_bias_rw: 0.0005
+  velocity_prior_sigma: 0.1
+  bias_prior_sigma: 0.01
 
 loop_closure:
   enable: true

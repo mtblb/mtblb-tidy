@@ -10,11 +10,15 @@
 
 #include <Eigen/Dense>
 #include <boost/make_shared.hpp>
+#include <gtsam/base/Vector.h>
 #include <gtsam/geometry/Pose3.h>
 #include <gtsam/inference/Symbol.h>
-#include <gtsam/base/Vector.h>
-#include <gtsam/noiseModel/Isotropic.h>
+#include <gtsam/navigation/CombinedImuFactor.h>
+#include <gtsam/navigation/ImuBias.h>
+#include <gtsam/navigation/NavState.h>
+#include <gtsam/navigation/PreintegrationCombinedParams.h>
 #include <gtsam/noiseModel/Diagonal.h>
+#include <gtsam/noiseModel/Isotropic.h>
 #include <gtsam/slam/BetweenFactor.h>
 
 #include <geometry_msgs/PoseStamped.h>
@@ -77,11 +81,26 @@ class TidyFusionNode {
   vision::VisionFrontend vision_frontend_;
   loop::LoopManager loop_manager_;
 
-  Eigen::Vector3d linear_velocity_ = Eigen::Vector3d::Zero();
+  Eigen::Vector3d body_velocity_ = Eigen::Vector3d::Zero();
+  Eigen::Vector3d velocity_world_ = Eigen::Vector3d::Zero();
   Eigen::Vector3d angular_velocity_ = Eigen::Vector3d::Zero();
+  Eigen::Vector3d last_accel_measurement_ = Eigen::Vector3d::Zero();
+  Eigen::Vector3d last_gyro_measurement_ = Eigen::Vector3d::Zero();
   ros::Time last_imu_stamp_;
   ros::Time last_lidar_stamp_;
   ros::Time last_pose_stamp_;
+
+  gtsam::imuBias::ConstantBias imu_bias_;
+  std::shared_ptr<gtsam::PreintegrationCombinedParams> imu_params_;
+  std::unique_ptr<gtsam::PreintegratedCombinedMeasurements> imu_preintegrator_;
+  double accel_noise_density_ = 0.1;
+  double gyro_noise_density_ = 0.01;
+  double accel_bias_rw_ = 1e-3;
+  double gyro_bias_rw_ = 1e-3;
+  double velocity_prior_sigma_ = 0.1;
+  double bias_prior_sigma_ = 1e-2;
+  bool velocity_prior_added_ = false;
+  bool bias_prior_added_ = false;
 
   gtsam::Pose3 current_pose_ = gtsam::Pose3::identity();
   gtsam::Key tau_key_ = gtsam::Symbol('t', 0);
@@ -92,6 +111,8 @@ class TidyFusionNode {
   cv::BFMatcher vision_matcher_ = cv::BFMatcher(cv::NORM_HAMMING, false);
 
   std::unordered_map<size_t, gtsam::Key> pose_key_by_id_;
+  std::unordered_map<size_t, gtsam::Key> velocity_key_by_id_;
+  std::unordered_map<size_t, gtsam::Key> bias_key_by_id_;
   std::unordered_map<size_t, gtsam::Pose3> pose_history_;
   gtsam::Key latest_pose_key_ = gtsam::Symbol('x', 0);
 
@@ -173,6 +194,21 @@ TidyFusionNode::TidyFusionNode(const ros::NodeHandle& nh) : nh_(nh) {
   nh_.param("vision/max_landmarks_per_frame", max_landmarks_per_frame_, max_landmarks_per_frame_);
 
   nh_.param("imu/gravity", imu_gravity_, imu_gravity_);
+  nh_.param("imu/accel_noise", accel_noise_density_, accel_noise_density_);
+  nh_.param("imu/gyro_noise", gyro_noise_density_, gyro_noise_density_);
+  nh_.param("imu/accel_bias_rw", accel_bias_rw_, accel_bias_rw_);
+  nh_.param("imu/gyro_bias_rw", gyro_bias_rw_, gyro_bias_rw_);
+  nh_.param("imu/velocity_prior_sigma", velocity_prior_sigma_, velocity_prior_sigma_);
+  nh_.param("imu/bias_prior_sigma", bias_prior_sigma_, bias_prior_sigma_);
+
+  imu_params_ = gtsam::PreintegrationCombinedParams::MakeSharedU(imu_gravity_);
+  imu_params_->accelerometerCovariance = accel_noise_density_ * accel_noise_density_ * Eigen::Matrix3d::Identity();
+  imu_params_->gyroscopeCovariance = gyro_noise_density_ * gyro_noise_density_ * Eigen::Matrix3d::Identity();
+  imu_params_->biasAccCovariance = accel_bias_rw_ * accel_bias_rw_ * Eigen::Matrix3d::Identity();
+  imu_params_->biasOmegaCovariance = gyro_bias_rw_ * gyro_bias_rw_ * Eigen::Matrix3d::Identity();
+  imu_params_->integrationCovariance = 1e-8 * Eigen::Matrix3d::Identity();
+  imu_params_->biasAccOmegaInt = 1e-8 * Eigen::Matrix<double, 6, 6>::Identity();
+  imu_preintegrator_ = std::make_unique<gtsam::PreintegratedCombinedMeasurements>(imu_params_, imu_bias_);
 
   nh_.param("topics/lidar", lidar_topic_, lidar_topic_);
   nh_.param("topics/image", image_topic_, image_topic_);
@@ -231,14 +267,36 @@ void TidyFusionNode::Spin() {
 }
 
 void TidyFusionNode::ImuCallback(const sensor_msgs::ImuConstPtr& msg) {
+  Eigen::Vector3d accel(msg->linear_acceleration.x, msg->linear_acceleration.y, msg->linear_acceleration.z);
+  Eigen::Vector3d gyro(msg->angular_velocity.x, msg->angular_velocity.y, msg->angular_velocity.z);
+
+  if (!imu_preintegrator_) {
+    last_imu_stamp_ = msg->header.stamp;
+    last_accel_measurement_ = accel;
+    last_gyro_measurement_ = gyro;
+    angular_velocity_ = gyro - imu_bias_.gyroscope();
+    return;
+  }
+
   if (!last_imu_stamp_.isZero()) {
     double dt = (msg->header.stamp - last_imu_stamp_).toSec();
-    Eigen::Vector3d accel(msg->linear_acceleration.x, msg->linear_acceleration.y, msg->linear_acceleration.z);
-    accel.z() -= imu_gravity_;
-    linear_velocity_ += accel * dt;
-    angular_velocity_ = Eigen::Vector3d(msg->angular_velocity.x, msg->angular_velocity.y, msg->angular_velocity.z);
+    if (dt > 1e-6) {
+      imu_preintegrator_->integrateMeasurement(accel, gyro, dt);
+
+      Eigen::Vector3d accel_unbiased = accel - imu_bias_.accelerometer();
+      Eigen::Matrix3d Rwb = current_pose_.rotation().matrix();
+      Eigen::Vector3d gravity_world(0.0, 0.0, -imu_gravity_);
+      Eigen::Vector3d accel_world = Rwb * accel_unbiased + gravity_world;
+      velocity_world_ += accel_world * dt;
+      Eigen::Matrix3d Rbw = Rwb.transpose();
+      body_velocity_ = Rbw * velocity_world_;
+    }
   }
+
+  angular_velocity_ = gyro - imu_bias_.gyroscope();
   last_imu_stamp_ = msg->header.stamp;
+  last_accel_measurement_ = accel;
+  last_gyro_measurement_ = gyro;
 }
 
 void TidyFusionNode::PointCloudCallback(const sensor_msgs::PointCloud2ConstPtr& msg) {
@@ -246,10 +304,10 @@ void TidyFusionNode::PointCloudCallback(const sensor_msgs::PointCloud2ConstPtr& 
   last_lidar_stamp_ = msg->header.stamp;
   last_pose_stamp_ = msg->header.stamp;
 
-  gtsam::Pose3 motion(gtsam::Rot3::Expmap(angular_velocity_ * dt), gtsam::Point3(linear_velocity_ * dt));
+  gtsam::Pose3 motion(gtsam::Rot3::Expmap(angular_velocity_ * dt), gtsam::Point3(body_velocity_ * dt));
   current_pose_ = current_pose_.compose(motion);
 
-  auto result = lidar_frontend_.Process(*msg, linear_velocity_, angular_velocity_, tau_state_(0));
+  auto result = lidar_frontend_.Process(*msg, body_velocity_, angular_velocity_, tau_state_(0));
 
   if (deskewed_cloud_pub_.getNumSubscribers() > 0 && result.cloud) {
     sensor_msgs::PointCloud2 deskewed_msg;
@@ -259,12 +317,23 @@ void TidyFusionNode::PointCloudCallback(const sensor_msgs::PointCloud2ConstPtr& 
     deskewed_cloud_pub_.publish(deskewed_msg);
   }
 
-  gtsam::Symbol pose_symbol('x', pose_index_);
+  const size_t current_index = pose_index_;
+  gtsam::Symbol pose_symbol('x', current_index);
+  gtsam::Symbol velocity_symbol('v', current_index);
+  gtsam::Symbol bias_symbol('b', current_index);
   ++pose_index_;
-  latest_pose_key_ = pose_symbol;
+  latest_pose_key_ = pose_symbol.key();
+
   backend_.AddInitialValue(pose_symbol.key(), current_pose_);
-  pose_key_by_id_[pose_index_ - 1] = pose_symbol.key();
-  pose_history_[pose_index_ - 1] = current_pose_;
+  gtsam::Vector3 velocity_guess;
+  velocity_guess << velocity_world_.x(), velocity_world_.y(), velocity_world_.z();
+  backend_.AddInitialValue(velocity_symbol.key(), velocity_guess);
+  backend_.AddInitialValue(bias_symbol.key(), imu_bias_);
+
+  pose_key_by_id_[current_index] = pose_symbol.key();
+  velocity_key_by_id_[current_index] = velocity_symbol.key();
+  bias_key_by_id_[current_index] = bias_symbol.key();
+  pose_history_[current_index] = current_pose_;
 
   if (!pose_prior_added_) {
     gtsam::Vector6 sigmas;
@@ -275,11 +344,49 @@ void TidyFusionNode::PointCloudCallback(const sensor_msgs::PointCloud2ConstPtr& 
     pose_prior_added_ = true;
   }
 
+  if (!velocity_prior_added_) {
+    gtsam::Vector3 velocity_sigma;
+    velocity_sigma << velocity_prior_sigma_, velocity_prior_sigma_, velocity_prior_sigma_;
+    auto velocity_prior_noise = gtsam::noiseModel::Diagonal::Sigmas(velocity_sigma);
+    backend_.AddFactor(
+        boost::make_shared<gtsam::PriorFactor<gtsam::Vector3>>(velocity_symbol.key(), gtsam::Vector3::Zero(), velocity_prior_noise));
+    velocity_prior_added_ = true;
+  }
+
+  if (!bias_prior_added_) {
+    gtsam::Vector bias_sigmas(6);
+    bias_sigmas << bias_prior_sigma_, bias_prior_sigma_, bias_prior_sigma_, bias_prior_sigma_, bias_prior_sigma_, bias_prior_sigma_;
+    auto bias_prior_noise = gtsam::noiseModel::Diagonal::Sigmas(bias_sigmas);
+    backend_.AddFactor(
+        boost::make_shared<gtsam::PriorFactor<gtsam::imuBias::ConstantBias>>(bias_symbol.key(), imu_bias_, bias_prior_noise));
+    bias_prior_added_ = true;
+  }
+
+  if (current_index > 0 && imu_preintegrator_ && imu_preintegrator_->deltaTij() > 1e-6) {
+    gtsam::Symbol prev_pose('x', current_index - 1);
+    gtsam::Symbol prev_velocity('v', current_index - 1);
+    gtsam::Symbol prev_bias('b', current_index - 1);
+    auto imu_factor = boost::make_shared<gtsam::CombinedImuFactor>(prev_pose, prev_velocity, pose_symbol, velocity_symbol,
+                                                                   prev_bias, bias_symbol, *imu_preintegrator_);
+    backend_.AddFactor(imu_factor);
+
+    gtsam::Vector bias_sigmas(6);
+    bias_sigmas << accel_bias_rw_, accel_bias_rw_, accel_bias_rw_, gyro_bias_rw_, gyro_bias_rw_, gyro_bias_rw_;
+    auto bias_between_noise = gtsam::noiseModel::Diagonal::Sigmas(bias_sigmas);
+    backend_.AddFactor(boost::make_shared<gtsam::BetweenFactor<gtsam::imuBias::ConstantBias>>(prev_bias.key(), bias_symbol.key(),
+                                                                                            gtsam::imuBias::ConstantBias(),
+                                                                                            bias_between_noise));
+  }
+
   if (result.has_plane) {
-    Eigen::Vector3d plane_normal = result.dominant_plane.head<3>();
-    double plane_d = result.dominant_plane(3);
+    Eigen::Vector3d plane_normal_body = result.dominant_plane.head<3>();
+    Eigen::Matrix3d Rwb = current_pose_.rotation().matrix();
+    Eigen::Vector3d plane_normal_world = Rwb * plane_normal_body;
+    Eigen::Vector3d translation_world(current_pose_.translation().x(), current_pose_.translation().y(), current_pose_.translation().z());
+    Eigen::Vector3d centroid_world = Rwb * result.centroid + translation_world;
+    double plane_d = -plane_normal_world.dot(centroid_world);
     auto factor = boost::make_shared<core::LidarPlaneTauFactor>(
-        lidar_noise_, pose_symbol.key(), tau_key_, result.centroid, plane_normal, plane_d, linear_velocity_,
+        lidar_noise_, pose_symbol.key(), tau_key_, result.centroid, plane_normal_world, plane_d, velocity_world_,
         angular_velocity_, dt);
     backend_.AddFactor(factor);
   }
@@ -287,10 +394,24 @@ void TidyFusionNode::PointCloudCallback(const sensor_msgs::PointCloud2ConstPtr& 
   backend_.RunOptimization();
   if (backend_.InitialValues().exists(pose_symbol.key())) {
     current_pose_ = backend_.InitialValues().at<gtsam::Pose3>(pose_symbol.key());
-    pose_history_[pose_index_ - 1] = current_pose_;
+    pose_history_[current_index] = current_pose_;
   }
   if (backend_.InitialValues().exists(tau_key_)) {
     tau_state_ = backend_.InitialValues().at<gtsam::Vector2>(tau_key_);
+  }
+
+  if (backend_.InitialValues().exists(velocity_symbol.key())) {
+    gtsam::Vector3 velocity_opt = backend_.InitialValues().at<gtsam::Vector3>(velocity_symbol.key());
+    velocity_world_ = Eigen::Vector3d(velocity_opt.x(), velocity_opt.y(), velocity_opt.z());
+    Eigen::Matrix3d Rwb = current_pose_.rotation().matrix();
+    body_velocity_ = Rwb.transpose() * velocity_world_;
+  }
+  if (backend_.InitialValues().exists(bias_symbol.key())) {
+    imu_bias_ = backend_.InitialValues().at<gtsam::imuBias::ConstantBias>(bias_symbol.key());
+  }
+
+  if (imu_preintegrator_) {
+    imu_preintegrator_->resetIntegrationAndSetBias(imu_bias_);
   }
 
   if (last_frame_) {
@@ -301,7 +422,7 @@ void TidyFusionNode::PointCloudCallback(const sensor_msgs::PointCloud2ConstPtr& 
     descriptor.timestamp = msg->header.stamp.toSec();
     descriptor.position = Eigen::Vector3d(current_pose_.translation().x(), current_pose_.translation().y(),
                                           current_pose_.translation().z());
-    loop_manager_.AddDescriptor(pose_index_ - 1, descriptor);
+    loop_manager_.AddDescriptor(current_index, descriptor);
 
     if (loop_enable_) {
       auto candidates = loop_manager_.DetectLoops(descriptor);
@@ -377,7 +498,7 @@ void TidyFusionNode::ImageCallback(const sensor_msgs::ImageConstPtr& msg) {
       Eigen::Vector2d measurement(kp.pt.x, kp.pt.y);
       auto factor = boost::make_shared<core::VisionReprojectionTauFactor>(
           vision_noise_, frame.pose_key, landmark_it->second.key, tau_key_, measurement, camera_intrinsics_,
-          linear_velocity_, angular_velocity_, relative_time);
+          velocity_world_, angular_velocity_, relative_time);
       backend_.AddFactor(factor);
 
       landmark_it->second.descriptor = frame.descriptors.row(static_cast<int>(idx)).clone();
@@ -405,7 +526,7 @@ void TidyFusionNode::ImageCallback(const sensor_msgs::ImageConstPtr& msg) {
 
     Eigen::Vector2d measurement(kp.pt.x, kp.pt.y);
     auto factor = boost::make_shared<core::VisionReprojectionTauFactor>(
-        vision_noise_, frame.pose_key, landmark_symbol.key(), tau_key_, measurement, camera_intrinsics_, linear_velocity_,
+        vision_noise_, frame.pose_key, landmark_symbol.key(), tau_key_, measurement, camera_intrinsics_, velocity_world_,
         angular_velocity_, relative_time);
     backend_.AddFactor(factor);
 

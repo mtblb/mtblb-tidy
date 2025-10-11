@@ -37,7 +37,7 @@ tidy_fusion_ws/
 - `tidy_backend`
   - `TightCouplingBackend`：交替优化位姿与时间偏移，结合可观测性门控与正则化。
 - `nodes/tidy_fusion_node.cpp`
-  - 完整的 ROS 节点，订阅 IMU、LiDAR、相机话题，驱动前端处理、后端优化、回环检测与里程计发布。
+  - 完整的 ROS 节点，订阅 IMU、LiDAR、相机话题，执行 IMU 预积分与紧耦合图优化，驱动前端处理、回环检测与里程计发布。
 
 ## 配置与运行
 
@@ -50,6 +50,6 @@ tidy_fusion_ws/
    source devel/setup.bash
    roslaunch tidy_fusion tidy_fusion.launch
    ```
-3. `configs/tidy_fusion_default.yaml` 提供所有参数，包括时间偏移初值、前端配置、可观测性门控、回环阈值与 ROS 话题名称，可根据实际传感器进行调整。
+3. `configs/tidy_fusion_default.yaml` 提供所有参数，包括时间偏移初值、IMU 噪声与偏置随机游走、前端配置、可观测性门控、回环阈值与 ROS 话题名称，可根据实际传感器进行调整。
 
 该实现侧重于展示五大创新点的工程化落地，包含可运行的前端/后端管线与多模态回环逻辑，可作为集成真实数据与进一步优化的基础。

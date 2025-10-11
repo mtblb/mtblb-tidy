@@ -5,6 +5,7 @@
 #include "tidy_fusion/tidy_core/tau_scheduler.h"
 
 #include <gtsam/geometry/Point3.h>
+#include <gtsam/navigation/ImuBias.h>
 #include <gtsam/nonlinear/NonlinearFactorGraph.h>
 #include <gtsam/nonlinear/Values.h>
 #include <memory>
@@ -42,6 +43,10 @@ class TightCouplingBackend {
         if (observability_analyzer_) {
           observability_analyzer_->SetTauKeys(std::vector<gtsam::Key>(tau_keys_.begin(), tau_keys_.end()));
         }
+      } else if constexpr (std::is_same_v<ValueType, gtsam::Vector3>) {
+        velocity_keys_.insert(key);
+      } else if constexpr (std::is_same_v<ValueType, gtsam::imuBias::ConstantBias>) {
+        bias_keys_.insert(key);
       } else if constexpr (std::is_same_v<ValueType, gtsam::Point3>) {
         landmark_keys_.insert(key);
       }
@@ -64,6 +69,8 @@ class TightCouplingBackend {
   std::shared_ptr<core::ObservabilityAnalyzer> observability_analyzer_;
   std::shared_ptr<core::TauScheduler> tau_scheduler_;
   std::set<gtsam::Key> pose_keys_;
+  std::set<gtsam::Key> velocity_keys_;
+  std::set<gtsam::Key> bias_keys_;
   std::set<gtsam::Key> tau_keys_;
   std::set<gtsam::Key> landmark_keys_;
   mutable double last_tau_update_norm_ = 0.0;
