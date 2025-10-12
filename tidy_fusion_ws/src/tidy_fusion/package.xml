@@ -3,7 +3,7 @@
   <name>tidy_fusion</name>
   <version>0.0.1</version>
   <description>TiDy-Fusion multi-sensor SLAM system.</description>
-  <maintainer email="todo@example.com">TODO Maintainer</maintainer>
+  <maintainer email="maintainer@tidy-fusion.org">TiDy-Fusion Team</maintainer>
   <license>BSD</license>
 
   <buildtool_depend>catkin</buildtool_depend>
